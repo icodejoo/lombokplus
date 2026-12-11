@@ -11,7 +11,10 @@ import java.util.Set;
 import java.util.function.Supplier;
 import javax.lang.model.SourceVersion;
 
-/** 两个编译器共用的字段选择、成员校验和访问器命名规则。 */
+/**
+ * 两个编译器共用的字段选择、成员校验和访问器命名规则。
+ * 本类由 {@code idea-plugin} 直接编译共用，只能依赖 JDK 标准库，不得引用 javac、Lombok 或 ECJ 的类。
+ */
 final class Projection {
     /** 注解的来源参数与生成的工厂方法共享的名称。 */
     static final String FROM = "from";

@@ -2,7 +2,7 @@
 title: lombokplus 发布到 Maven Central
 status: active
 updated: 2026-12-11
-summary: 记录独立仓库发布前提、本地干跑和 Central Portal 上传步骤
+summary: 记录独立仓库发布前提、本地干跑、Central Portal 上传和 Gradle 插件发布
 ---
 # lombokplus 发布到 Maven Central
 
@@ -28,10 +28,34 @@ summary: 记录独立仓库发布前提、本地干跑和 Central Portal 上传�
 ./gradlew verifyPublishMetadata
 ```
 
-未设置 `SIGNING_KEY` 时，本地 Maven 仓库应包含主 JAR、源码 JAR、Javadoc JAR 和 POM，签名会跳过。检查 POM 中没有 Lombok 或 ECJ 依赖。第三条命令在占位符仍存在时应失败，并列出待填字段。试用时让消费工程的 `mavenLocal()` 指向同一个本地 Maven 仓库。
+未设置 `SIGNING_KEY` 时，本地 Maven 仓库应包含主 JAR、源码 JAR、Javadoc JAR、POM 和插件标记 POM，签名会跳过。检查主制品的 POM 没有依赖段。第三条命令在占位符仍存在时应失败，并列出待填字段。试用时让消费工程的 `mavenLocal()` 指向同一个本地 Maven 仓库。
 
 ## Central Portal 上传
 
 完成正式版本构建、元数据校验及签名后，按 Maven 仓库目录布局打包。主 JAR、`-sources.jar`、`-javadoc.jar` 和 POM 每个文件均需对应的 `.asc` 签名以及 `.md5`、`.sha1` 校验和。签名文件和校验和文件无需再相互签名或生成校验和。[Central 制品要求](https://central.sonatype.org/publish/requirements/)
 
 ZIP 从 groupId 对应的路径开始。制品位于 `io/github/icodejoo/lombokplus/<正式版本>/`。登录 Central Portal，进入 **Publish Component**，选择 ZIP 并提交。等 Portal 完成校验，再由维护者确认发布。[Central Portal 上传指南](https://central.sonatype.org/publish/publish-portal-upload/)
+
+## 发布 Gradle 插件
+
+插件 `io.github.icodejoo.lombokplus` 与注解处理器共用主 JAR。插件从该 JAR 取得自身的注解和处理器，开发和 TestKit 测试也须用构建出的 JAR 加载插件。插件标记的 artifactId 为 `io.github.icodejoo.lombokplus.gradle.plugin`，它的 POM 指向主制品。本地试用时，在消费工程的 `settings.gradle.kts` 中加入 `pluginManagement { repositories { mavenLocal() } }`，让它指向同一个本地 Maven 仓库。
+
+正式发布时由维护者注册 Gradle Plugin Portal 账号，完成插件 ID 归属验证并生成 API 密钥。在发布构建中应用 `id("com.gradle.plugin-publish") version "<选定版本>"`，使用现有的 `gradlePlugin` 声明与 `website`、`vcsUrl`，再运行 `./gradlew publishPlugins`。`gradle.publish.key` 和 `gradle.publish.secret` 仅写入用户级 `gradle.properties` 或由发布环境提供，环境变量使用 `GRADLE_PUBLISH_KEY` 和 `GRADLE_PUBLISH_SECRET`。凭据不得进入仓库。
+
+在 Plugin Portal 发布前，可以在消费工程的 `settings.gradle.kts` 开头用 JitPack 直接解析主 JAR。此方式尚未实测。
+
+```kotlin
+pluginManagement {
+    repositories {
+        maven("https://jitpack.io")
+        gradlePluginPortal()
+    }
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "io.github.icodejoo.lombokplus") {
+                useModule("com.github.icodejoo:lombokplus:${requested.version}")
+            }
+        }
+    }
+}
+```

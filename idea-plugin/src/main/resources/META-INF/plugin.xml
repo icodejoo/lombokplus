@@ -1,0 +1,11 @@
+<idea-plugin>
+    <id>io.github.icodejoo.lombokplus.idea</id>
+    <name>LombokPlus Support</name>
+    <vendor>icodejoo</vendor>
+    <description>Adds Java code insight for lombokplus @Pick and @Omit projections. Licensed under Apache-2.0.</description>
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.java</depends>
+    <extensions defaultExtensionNs="com.intellij">
+        <lang.psiAugmentProvider implementation="io.github.icodejoo.lombokplus.ProjectionAugmentProvider"/>
+    </extensions>
+</idea-plugin>

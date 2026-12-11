@@ -8,9 +8,11 @@ import java.nio.file.StandardOpenOption.READ
 import java.nio.file.StandardOpenOption.WRITE
 import java.security.MessageDigest
 import java.util.HexFormat
+import org.gradle.api.attributes.java.TargetJvmVersion
 import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
 import org.gradle.external.javadoc.StandardJavadocDocletOptions
+import org.gradle.plugin.devel.tasks.ValidatePlugins
 import org.gradle.plugins.ide.eclipse.model.Classpath as EclipseClasspathFile
 import org.gradle.plugins.ide.eclipse.model.Container
 import java.util.zip.ZipEntry
@@ -18,7 +20,7 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 plugins {
-    java
+    `java-gradle-plugin`
     eclipse
     `maven-publish`
     signing
@@ -33,9 +35,31 @@ java {
     withJavadocJar()
 }
 
+/** 插件在较旧的 Gradle JVM 上运行，处理器仍由 Java 25 工具链加载。 */
+val pluginJavaVersion = 17
+/** 插件源码独立编译，不能引用主源码集里的处理器。 */
+val pluginSources = sourceSets.create("plugin")
+dependencies {
+    add(pluginSources.compileOnlyConfigurationName, gradleApi())
+    testImplementation(gradleTestKit())
+}
+tasks.named<JavaCompile>(pluginSources.compileJavaTaskName) {
+    options.encoding = "UTF-8"
+    options.release = pluginJavaVersion
+}
+tasks.named<ValidatePlugins>("validatePlugins") {
+    classes.setFrom(pluginSources.output.classesDirs)
+    classpath.setFrom(pluginSources.compileClasspath)
+}
+
+// 插件标记解析的是同一个 jar。发布变体声明可加载插件的 JVM 下限，处理器仍需 JDK 25。
+listOf(configurations.apiElements, configurations.runtimeElements).forEach { variant ->
+    variant.configure { attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, pluginJavaVersion) }
+}
+
 repositories { mavenCentral() }
 
-// 本处理器验证过的 Lombok 版本，与 Projection.TESTED_LOMBOK_VERSION、LombokVersionTest 保持一致，升级时三处一起改。
+// 本处理器验证过的 Lombok 版本，升级时同步 Projection、LombokVersionTest 和插件默认值。
 val lombokVersion = "1.18.48"
 // 测试用的 JUnit 版本，由 junit-bom 统一管理 jupiter 与 platform-launcher。
 val junitVersion = "6.1.3"
@@ -87,6 +111,8 @@ tasks.compileJava {
 }
 
 tasks.javadoc {
+    source(pluginSources.allJava)
+    classpath += pluginSources.compileClasspath
     (options as StandardJavadocDocletOptions).apply {
         encoding = "UTF-8"
         docEncoding = encoding
@@ -99,7 +125,10 @@ tasks.javadoc {
 tasks.jar {
     // jdtls 验证脚本使用稳定的本地文件名，Maven 发布仍由坐标决定制品名。
     archiveFileName = "${project.name}.jar"
+    from(pluginSources.output)
 }
+
+tasks.named<Jar>("sourcesJar") { from(pluginSources.allSource) }
 
 tasks.withType<Jar>().configureEach {
     from("LICENSE") { into("META-INF") }
@@ -116,9 +145,21 @@ val developerName = "${pomPlaceholder}填写开发者姓名"
 /** 维护者的公开邮箱。 */
 val developerEmail = "${pomPlaceholder}填写开发者邮箱"
 
-/** 使用 Java 组件提供主包、源码包和文档包，编译期依赖不会写入 POM。 */
-val mavenPublication = publishing.publications.register<MavenPublication>("lombokplus") {
-    from(components["java"])
+gradlePlugin {
+    website = projectHomepage
+    vcsUrl = projectHomepage
+    plugins {
+        create("lombokplus") {
+            id = "io.github.icodejoo.lombokplus"
+            implementationClass = "io.github.icodejoo.lombokplus.gradle.LombokPlusPlugin"
+            displayName = "LombokPlus"
+            description = "Configure LombokPlus annotation processing and install its editor agent."
+        }
+    }
+}
+
+/** 复用插件的主发布，Gradle 会附上 Java 组件并单独生成插件标记。 */
+val mavenPublication = publishing.publications.register<MavenPublication>("pluginMaven") {
     pom {
         name = "LombokPlus"
         description = "Compile-time field projection for Java classes and records using Lombok."
@@ -208,6 +249,7 @@ tasks.register<InstallEditorAgent>("installEditorAgent") {
 
 tasks.test {
     useJUnitPlatform()
+    systemProperty("lombokplus.testKitHome", layout.projectDirectory.dir(".gradle/test-kit").asFile.absolutePath)
     jvmArgumentProviders.add(objects.newInstance<CompilerTestPaths>().apply {
         official.from(lombokBinary)
         module.set(moduleJar)
@@ -296,7 +338,9 @@ abstract class PrepareCompilerTestAgent : DefaultTask() {
                         merged.closeEntry()
                     }
                     for (entry in module.entries()) {
-                        val ownClass = entry.name.startsWith("io/github/icodejoo/lombokplus/")
+                        val ownPackage = "io/github/icodejoo/lombokplus/"
+                        val ownClass = entry.name.startsWith(ownPackage) &&
+                            !entry.name.startsWith("${ownPackage}gradle/")
                         val missingMarker = entry.name == shadowMarker && base.getEntry(shadowMarker) == null
                         if (entry.isDirectory || !(ownClass || missingMarker)) continue
                         merged.putNextEntry(ZipEntry(entry.name).apply { time = entry.time })
