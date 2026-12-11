@@ -126,6 +126,8 @@ tasks.jar {
     // jdtls 验证脚本使用稳定的本地文件名，Maven 发布仍由坐标决定制品名。
     archiveFileName = "${project.name}.jar"
     from(pluginSources.output)
+    // 指引从发布 JAR 读取构建时版本，避免使用消费工程的版本。
+    manifest.attributes["Implementation-Version"] = project.version.toString()
 }
 
 tasks.named<Jar>("sourcesJar") { from(pluginSources.allSource) }
@@ -153,7 +155,7 @@ gradlePlugin {
             id = "io.github.icodejoo.lombokplus"
             implementationClass = "io.github.icodejoo.lombokplus.gradle.LombokPlusPlugin"
             displayName = "LombokPlus"
-            description = "Configure LombokPlus annotation processing and install its editor agent."
+            description = "Configure LombokPlus annotation processing, editor support, and the AGENTS.md guide."
         }
     }
 }

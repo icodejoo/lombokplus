@@ -2,6 +2,7 @@ package io.github.icodejoo.lombokplus.gradle;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
@@ -17,6 +18,7 @@ import org.gradle.api.artifacts.ResolutionStrategy;
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier;
 import org.gradle.api.artifacts.dsl.DependencyHandler;
 import org.gradle.api.artifacts.result.ResolvedArtifactResult;
+import org.gradle.api.file.RegularFile;
 import org.gradle.api.initialization.dsl.ScriptHandler;
 import org.gradle.api.plugins.JavaPlugin;
 import org.gradle.api.plugins.JavaPluginExtension;
@@ -41,18 +43,32 @@ public final class LombokPlusPlugin implements Plugin<Project> {
     private static final String AGENT_FILE_PROPERTY = "lombokplus.agentFile";
     /** Gradle 属性形式的 OpenIDEA 开关覆盖。 */
     static final String OPEN_IDEA_PROPERTY = "lombokplus.openidea";
+    /** Gradle 属性形式的智能体指引开关覆盖。 */
+    static final String AGENTS_PROPERTY = "lombokplus.agents";
+    /** Gradle 属性形式的智能体指引语言覆盖。 */
+    private static final String AGENTS_LANGUAGE_PROPERTY = AGENTS_PROPERTY + ".language";
     /** 扩展名和默认代理目录名共用的项目名称。 */
     private static final String EXTENSION_NAME = "lombokplus";
     /** 用于跨项目查找本插件的公开 ID。 */
     private static final String PLUGIN_ID = "io.github.icodejoo." + EXTENSION_NAME;
     /** 用户手动运行的严格安装任务名。 */
     static final String INSTALL_TASK = "installEditorAgent";
+    /** IDE 同步专用任务名的后缀。 */
+    private static final String SYNC_SUFFIX = "OnSync";
     /** 仅为 IDE 同步注册的宽松安装任务名。 */
-    private static final String SYNC_INSTALL_TASK = INSTALL_TASK + "OnSync";
+    private static final String SYNC_INSTALL_TASK = INSTALL_TASK + SYNC_SUFFIX;
     /** 用户手动运行的 OpenIDEA 配置任务名。 */
     private static final String CONFIGURE_TASK = "configureOpenIdea";
     /** IDE 同步配置依赖宽松安装，单独注册以免改变手动任务的依赖。 */
-    private static final String SYNC_CONFIGURE_TASK = CONFIGURE_TASK + "OnSync";
+    private static final String SYNC_CONFIGURE_TASK = CONFIGURE_TASK + SYNC_SUFFIX;
+    /** 用户手动运行的智能体指引生成任务名。 */
+    static final String AGENTS_TASK = "generateAgentsGuide";
+    /** IDE 同步使用的宽松指引生成任务名。 */
+    private static final String SYNC_AGENTS_TASK = AGENTS_TASK + SYNC_SUFFIX;
+    /** 中文指引的语言标识与无效值回退。 */
+    private static final String DEFAULT_GUIDE_LANGUAGE = "zh";
+    /** 英文指引的语言标识。 */
+    static final String ENGLISH_GUIDE_LANGUAGE = "en";
     /** 默认代理文件名，也用来识别设置中的旧代理。 */
     static final String AGENT_FILENAME = "lombokplus-agent.jar";
     /** 插件以真实 JAR 为分发单元。 */
@@ -79,7 +95,8 @@ public final class LombokPlusPlugin implements Plugin<Project> {
         File selfJar = codeJar(project);
         var extension = project.getExtensions().create(EXTENSION_NAME, LombokPlusExtension.class);
         var version = extension.getLombokVersion().convention(DEFAULT_LOMBOK_VERSION);
-        extension.getWriteOpenIdeaSettings().convention(false);
+        extension.getGenerateAgentsGuide().convention(true);
+        extension.getAgentsGuideLanguage().convention(DEFAULT_GUIDE_LANGUAGE);
         var layout = project.getLayout();
         var projectDirectory = layout.getProjectDirectory();
         var defaultAgentFile = project.getProviders().systemProperty("user.home")
@@ -129,14 +146,39 @@ public final class LombokPlusPlugin implements Plugin<Project> {
         eclipse.synchronizationTasks(project.getTasks().named(SYNC_INSTALL_TASK));
         Project root = project.getRootProject();
         var rootDirectory = root.getLayout().getProjectDirectory();
+        var generateGuide = project.getTasks().register(AGENTS_TASK, GenerateAgentsGuide.class);
         var configureOpenIdea = project.getTasks().register(CONFIGURE_TASK, ConfigureOpenIdea.class, task -> {
             task.setGroup("编辑器");
             task.setDescription("更新 OpenIDEA 项目的 Java 语言服务启动参数");
-            task.getWriteSettings().set(false);
+            task.getWriteSettings().set(ConfigureOpenIdea.WriteMode.DISABLED);
         });
         // 在配置期冻结目录和代理的具体值，配置缓存重放时不会访问 Project。
         project.getGradle().projectsEvaluated(ignored -> {
-            if (!writesOpenIdeaSettings(project)) {
+            Project settings = hasLombokPlus(root) ? root : project;
+            var writeMode = openIdeaMode(project, settings);
+            boolean configureIde = writeMode != ConfigureOpenIdea.WriteMode.DISABLED;
+            boolean generate = !Boolean.FALSE.equals(readSwitch(project, settings, AGENTS_PROPERTY,
+                    "getGenerateAgentsGuide", "AGENTS.md 生成"));
+            String language = generate ? guideLanguage(project, settings) : DEFAULT_GUIDE_LANGUAGE;
+            TaskProvider<GenerateAgentsGuide> syncGuide = generate
+                    ? project.getTasks().register(SYNC_AGENTS_TASK, GenerateAgentsGuide.class) : null;
+            generateGuide.configure(task -> {
+                task.configure(rootDirectory, selfJar, language, false, generate);
+                task.usesService(editorFiles);
+            });
+            if (syncGuide != null) {
+                syncGuide.configure(task -> {
+                    task.configure(rootDirectory, selfJar, language, true, true);
+                    task.usesService(editorFiles);
+                    // 仅约束同一次同步中的顺序，单独生成指引时无需安装代理。
+                    task.mustRunAfter(SYNC_INSTALL_TASK);
+                    if (configureIde) {
+                        task.mustRunAfter(SYNC_CONFIGURE_TASK);
+                    }
+                });
+                eclipse.synchronizationTasks(syncGuide);
+            }
+            if (!configureIde) {
                 return;
             }
             var projects = root.getAllprojects().stream().sorted(Comparator.comparing(Project::getPath)).toList();
@@ -145,19 +187,19 @@ public final class LombokPlusPlugin implements Plugin<Project> {
                             .getSourceSets().stream())
                     .flatMap(sourceSet -> sourceSet.getJava().getSrcDirs().stream()).distinct().toList();
             // 根设置只能引用一个代理。不同目标时，以启用了写入的首个项目为准。
-            var first = projects.stream().filter(candidate -> candidate.getPluginManager().hasPlugin(PLUGIN_ID)
-                            || candidate.getPlugins().hasPlugin(LombokPlusPlugin.class))
-                    .filter(LombokPlusPlugin::writesOpenIdeaSettings).findFirst().orElse(project);
+            var first = settings == root ? root : projects.stream().filter(LombokPlusPlugin::hasLombokPlus)
+                    .filter(candidate -> openIdeaMode(candidate, candidate) != ConfigureOpenIdea.WriteMode.DISABLED)
+                    .findFirst().orElse(project);
             File agent = resolvedAgentFile(first);
             Project installer = agent.equals(resolvedAgentFile(project)) ? project : first;
             var sync = project.getTasks().register(SYNC_CONFIGURE_TASK, ConfigureOpenIdea.class);
             eclipse.synchronizationTasks(sync);
             for (var configure : List.of(configureOpenIdea, sync)) {
                 String installName = configure == sync ? SYNC_INSTALL_TASK : INSTALL_TASK;
-                TaskProvider<InstallEditorAgent> install = installer.getTasks().named(installName, InstallEditorAgent.class);
+                var install = installer.getTasks().named(installName);
                 configure.configure(task -> {
                     task.dependsOn(install);
-                    task.getWriteSettings().set(true);
+                    task.getWriteSettings().set(writeMode);
                     task.getProjectDirectory().set(rootDirectory);
                     task.getAgentFile().fileValue(agent);
                     task.getSourceDirectories().from(roots);
@@ -168,20 +210,66 @@ public final class LombokPlusPlugin implements Plugin<Project> {
         });
     }
 
-    /** 应用 Gradle 属性优先于项目扩展的开关规则。 */
-    private static boolean writesOpenIdeaSettings(Project project) {
-        var extension = (LombokPlusExtension) project.getExtensions().getByName(EXTENSION_NAME);
-        return project.getProviders().gradleProperty(OPEN_IDEA_PROPERTY).map(Boolean::parseBoolean)
-                .orElse(extension.getWriteOpenIdeaSettings()).get();
+    /** 判断候选项目是否应用了本插件，包括通过实现类应用的方式。 */
+    private static boolean hasLombokPlus(Project project) {
+        return project.getPluginManager().hasPlugin(PLUGIN_ID) || project.getPlugins().stream()
+                .anyMatch(plugin -> LombokPlusPlugin.class.getName().equals(plugin.getClass().getName()));
+    }
+
+    /** 区分 OpenIDEA 默认开启、显式开启和关闭，供任务判断是否允许在 Git 状态不明时写入。 */
+    private static ConfigureOpenIdea.WriteMode openIdeaMode(Project project, Project settings) {
+        Boolean enabled = readSwitch(project, settings, OPEN_IDEA_PROPERTY, "getWriteOpenIdeaSettings", "OpenIDEA 自动配置");
+        if (enabled == null) {
+            return ConfigureOpenIdea.WriteMode.DEFAULT;
+        }
+        return enabled ? ConfigureOpenIdea.WriteMode.ENABLED : ConfigureOpenIdea.WriteMode.DISABLED;
+    }
+
+    /** 优先读取 Gradle 属性，无效值告警并关闭，扩展未设置时保留空值供调用方解释。 */
+    private static Boolean readSwitch(Project project, Project settings, String key, String getter, String feature) {
+        String value = project.getProviders().gradleProperty(key).getOrNull();
+        if (value == null) {
+            return extensionValue(settings, getter, Boolean.class);
+        }
+        boolean enabled = Boolean.parseBoolean(value);
+        if (!enabled && !Boolean.FALSE.toString().equalsIgnoreCase(value)) {
+            project.getLogger().warn("Gradle 属性 {} 的值“{}”无效，只接受 true 或 false，已关闭{}。",
+                    key, value, feature);
+        }
+        return enabled;
+    }
+
+    /** 按开关相同的项目优先级读取语言，并把无效值回退为中文。 */
+    private static String guideLanguage(Project project, Project settings) {
+        String language = project.getProviders().gradleProperty(AGENTS_LANGUAGE_PROPERTY).getOrNull();
+        if (language == null) {
+            language = extensionValue(settings, "getAgentsGuideLanguage", String.class);
+        }
+        if (DEFAULT_GUIDE_LANGUAGE.equals(language) || ENGLISH_GUIDE_LANGUAGE.equals(language)) {
+            return language;
+        }
+        project.getLogger().warn("AGENTS.md 指引语言“{}”无效，只接受 zh 或 en，已使用中文。", language);
+        return DEFAULT_GUIDE_LANGUAGE;
     }
 
     /** 在配置期将代理路径解析为可供各项目比较的绝对路径。 */
     private static File resolvedAgentFile(Project project) {
-        var extension = (LombokPlusExtension) project.getExtensions().getByName(EXTENSION_NAME);
-        return extension.getAgentFile().get().getAsFile().toPath().toAbsolutePath().normalize().toFile();
+        return extensionValue(project, "getAgentFile", RegularFile.class).getAsFile()
+                .toPath().toAbsolutePath().normalize().toFile();
     }
 
-    /** 将同一个构建内涉及全局代理或根项目设置的文件写入串行化。 */
+    /** 通过扩展名和属性 getter 取值，跨项目时只依赖 Gradle 公共的 Provider 类型。 */
+    private static <T> T extensionValue(Project project, String getter, Class<T> valueType) {
+        Object extension = project.getExtensions().getByName(EXTENSION_NAME);
+        try {
+            var provider = (Provider<?>) extension.getClass().getMethod(getter).invoke(extension);
+            return valueType.cast(provider.getOrNull());
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException failure) {
+            throw new GradleException("无法读取 " + project.getPath() + " 的 lombokplus 扩展属性：" + getter, failure);
+        }
+    }
+
+    /** 将同一个构建内涉及全局代理或根项目文件的写入串行化。 */
     abstract static class EditorFiles implements BuildService<BuildServiceParameters.None> {}
 
     /** 等使用方声明完成后再补依赖，保持官方 Lombok 在扩展处理器之前。 */

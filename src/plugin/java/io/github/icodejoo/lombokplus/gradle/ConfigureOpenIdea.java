@@ -2,11 +2,13 @@ package io.github.icodejoo.lombokplus.gradle;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Objects;
@@ -25,6 +27,8 @@ import org.gradle.work.DisableCachingByDefault;
 public abstract class ConfigureOpenIdea extends DefaultTask {
     /** 设置文件相对于 Gradle 根项目目录的位置。 */
     private static final String SETTINGS_PATH = ".openidea/settings.toml";
+    /** 在 OpenIDEA 设置目录内保护本机文件的忽略规则。 */
+    private static final String LOCAL_IGNORE = ".gitignore";
     /** 匹配 JVM 参数里的空白，包括非 ASCII 空白。 */
     private static final Pattern WHITESPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
     /** Git 仓库的本地元数据入口。 */
@@ -39,6 +43,21 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
     private static final String LF = "\n";
     /** 已有本地排除文件可能采用 Windows 行尾。 */
     private static final String CRLF = "\r\n";
+    /** 自带的忽略文件只在首次写入时创建。 */
+    private static final String IGNORE_TEXT = "# 本目录是 lombokplus 生成的本机文件，不应提交" + LF + "*" + LF;
+    /** 用户可以显式开启设置写入的两种方式。 */
+    private static final String OPT_IN = "可用 -P" + LombokPlusPlugin.OPEN_IDEA_PROPERTY
+            + "=true 开启，或将 lombokplus 扩展的 writeOpenIdeaSettings 设为 true";
+
+    /** 表示有效开关以及是否由用户显式开启。 */
+    enum WriteMode {
+        /** 默认开启，仅在 Git 状态允许时写入。 */
+        DEFAULT,
+        /** 用户显式开启，接受 Git 状态无法确认的情况。 */
+        ENABLED,
+        /** 用户关闭或提供了无效的 Gradle 属性。 */
+        DISABLED
+    }
 
     /** 创建供 Gradle 管理的配置任务。 */
     public ConfigureOpenIdea() {}
@@ -55,7 +74,7 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
      * @return 应用 Gradle 属性优先级后的开关
      */
     @Internal
-    public abstract Property<Boolean> getWriteSettings();
+    public abstract Property<WriteMode> getWriteSettings();
 
     /**
      * 指定配置中引用的代理。
@@ -74,9 +93,9 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
     /** 检查参数和文件后更新设置，遇到无法安全写入的情况时提示手动配置。 */
     @TaskAction
     public void configure() {
-        if (!getWriteSettings().get()) {
-            getLogger().lifecycle("OpenIDEA 自动配置已关闭，可用 -P{}=true 或 lombokplus 扩展的 "
-                    + "writeOpenIdeaSettings 开启。", LombokPlusPlugin.OPEN_IDEA_PROPERTY);
+        WriteMode mode = getWriteSettings().get();
+        if (mode == WriteMode.DISABLED) {
+            getLogger().lifecycle("OpenIDEA 自动配置已关闭，{}。", OPT_IN);
             return;
         }
         Path project = getProjectDirectory().get().getAsFile().toPath().toAbsolutePath().normalize();
@@ -106,12 +125,16 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
             Path directory = checkedDirectory(realProject, realProject.resolve(SETTINGS_PATH).getParent());
             Path target = directory.resolve(settings.getFileName());
             // 设置位于根项目，Git 查找也到这里为止。目录链接到项目内时同时检查实际目标。
-            git = untrackedRepository(realProject, settings, target);
+            git = untrackedRepository(realProject, target, mode);
             String original = readExisting(target);
             String updated = OpenIdeaSettings.edit(original, agentArgument, rootsArgument);
             if (!updated.equals(original)) {
                 Files.createDirectories(directory);
                 directory = checkedDirectory(realProject, directory);
+                if (directory.equals(realProject)) {
+                    throw new IOException("OpenIDEA 设置目录指向 Gradle 根目录，无法安全创建本机忽略规则");
+                }
+                createLocalIgnore(directory);
                 if (replace(directory.resolve(settings.getFileName()), original, updated)) {
                     getLogger().lifecycle("已写入 {}，更新 {} 中的代理和源码根参数。"
                             + "jdtls 已在运行时不会读取新参数，需要在 OpenIDEA 重启一次 Java 语言服务。",
@@ -144,19 +167,14 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
     }
 
     /** 仅使用根项目的 Git 元数据，确认未跟踪后返回可维护排除规则的目录。 */
-    private Path untrackedRepository(Path project, Path settings, Path target) throws IOException {
+    private Path untrackedRepository(Path project, Path target, WriteMode mode) throws IOException {
         Path git = project.resolve(GIT_ENTRY);
         if (Files.notExists(git, LinkOption.NOFOLLOW_LINKS)) {
             getLogger().lifecycle("未找到 Git 仓库，跳过本地排除规则。");
             return null;
         }
-        if (Files.isRegularFile(git, LinkOption.NOFOLLOW_LINKS)) {
-            getLogger().lifecycle("跳过 Git 本地排除规则，{} 不是目录（例如工作树或子模块），"
-                    + "无法确认设置是否已被跟踪。", git);
-            return null;
-        }
         if (!Files.isDirectory(git, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("无法确认 Git 元数据，设置可能已受版本控制：" + git);
+            return unconfirmedRepository(mode, git + " 不是可读的目录（例如工作树或子模块）");
         }
         git = checkedDirectory(project, git);
         String actual = project.relativize(target).toString().replace(File.separatorChar, '/');
@@ -165,12 +183,31 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
                 throw new IllegalArgumentException("该文件已受 Git 版本控制，写入本机路径会污染仓库");
             }
         } catch (NoSuchFileException missing) {
-            getLogger().lifecycle("未找到 Git 索引，无法确认 {} 是否已被跟踪。", settings);
+            return unconfirmedRepository(mode, "未找到 Git 索引");
         } catch (IOException failure) {
-            throw new IOException("该文件可能已受 Git 版本控制，写入本机路径会污染仓库（"
-                    + failure.getMessage() + "）", failure);
+            return unconfirmedRepository(mode, failure.getMessage());
         }
         return git;
+    }
+
+    /** Git 状态不明时，仅按显式开启的请求继续，且不碰仓库元数据。 */
+    private Path unconfirmedRepository(WriteMode mode, String reason) throws IOException {
+        String warning = reason + "，无法确认 settings.toml 是否已被版本控制。该文件可能已受 Git 版本控制，写入会带入本机路径";
+        if (mode == WriteMode.DEFAULT) {
+            throw new IOException(warning + "。如要强制写入，" + OPT_IN);
+        }
+        getLogger().lifecycle("跳过 Git 本地排除规则，{}。已显式开启 OpenIDEA 配置写入。", warning);
+        return null;
+    }
+
+    /** 在写入本机路径前创建目录内的忽略规则，已有文件由用户维护。 */
+    private static void createLocalIgnore(Path directory) throws IOException {
+        try {
+            Files.writeString(directory.resolve(LOCAL_IGNORE), IGNORE_TEXT,
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        } catch (FileAlreadyExistsException existing) {
+            // CREATE_NEW 保证即使其他进程抢先创建，也不会覆盖它的规则。
+        }
     }
 
     /** 保留已有行尾风格，只补一条以仓库根为锚点的排除规则。 */

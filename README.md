@@ -105,6 +105,8 @@ java {
 
 项目的依赖仓库需要能解析 Lombok，例如配置 `mavenCentral()`。插件为主、测试和自定义源码集自动配置 `compileOnly` 与 `annotationProcessor`，并沿用这些配置中已声明的 Lombok。其余情况使用默认版本 `1.18.48`，可通过 `lombokplus { lombokVersion.set("…") }` 指定其他版本。
 
+插件还提供 OpenIDEA 编辑器代理和项目配置，并默认在根项目维护供 AI 智能体阅读的 `AGENTS.md` 指引。
+
 插件要求 **Gradle 9.1 或更高版本**，编译项目需要 JDK 25 工具链。插件类按 Java 17 编译，低于 JDK 25 的消费者仍可解析依赖，但用低版本 JDK 加载处理器时会报字节码版本错误。已用 Gradle 9.1.0 和 9.9.3 在 JDK 17 守护进程下通过插件标记加载插件，并用 JDK 25 工具链编译。Gradle 8.14.3 在加载插件前扫描主 JAR，会因其中的 Java 25 处理器字节码报 `Unsupported class file major version 69`。处理器将来提升字节码版本时，消费工程的 Gradle 最低版本也要随之提升。
 
 ### 一次性配置 OpenIDEA
@@ -119,25 +121,56 @@ java {
 
 如需另存代理，可用 `-Plombokplus.agentFile=<路径>` 覆盖默认位置，或在插件扩展中用 `lombokplus { agentFile.set(layout.projectDirectory.file("路径")) }` 指定文件。路径必须以 `.jar` 结尾。已有文件只有包含 Lombok 代理入口时才会被覆盖。OpenIDEA 的 `-javaagent:` 需指向实际输出路径。
 
-### 自动写入 OpenIDEA 配置（可选）
+### 自动写入 OpenIDEA 配置（默认开启）
 
-自动写入默认关闭。可在消费工程的 `build.gradle.kts` 中开启。
+默认通过 Eclipse 的同步模型接入自动配置，先运行 `installEditorAgentOnSync` 安装代理，再运行 `configureOpenIdeaOnSync` 写入设置。IDE 同步时会尽力触发，尚未在 OpenIDEA 中实测。如果同步没有生成配置，可运行 `./gradlew configureOpenIdea`，它会先运行严格安装任务。
+
+任务由 Eclipse / Buildship 系编辑器的 Gradle 同步触发（包括使用该同步模型的 OpenIDEA jdtls），也可手动运行。IntelliJ IDEA 的 Gradle 同步不会运行 Eclipse 同步任务。可以用 `-Plombokplus.openidea=false` 关闭写入，也可以在消费工程的 `build.gradle.kts` 中设置以下开关。
 
 ```kotlin
 lombokplus {
-    writeOpenIdeaSettings.set(true)
+    writeOpenIdeaSettings.set(false)
 }
 ```
 
-Groovy 脚本可写 `lombokplus { writeOpenIdeaSettings = true }`。Gradle 属性 `-Plombokplus.openidea=true` 或 `-Plombokplus.openidea=false` 优先于扩展里的设置。开启后，Eclipse 同步先运行宽松安装任务，再运行 `configureOpenIdeaOnSync`。手动运行 `./gradlew configureOpenIdea -Plombokplus.openidea=true` 时会先运行严格安装任务。
+Groovy 脚本可写 `lombokplus { writeOpenIdeaSettings = false }`。团队成员使用不同编辑器时，建议在共享的 `build.gradle.kts` 中显式关闭，需要自动写入的成员可用 `-Plombokplus.openidea=true` 覆盖。Gradle 属性优先于扩展设置，无效值会告警并按关闭处理。
 
 任务在 Gradle 根项目的 `.openidea/settings.toml` 中**只维护 `[languages.java]` 下的 `jdtlsVmArgs` 一个键**。首次添加时会带上 OpenIDEA 默认的 GC 和堆参数、代理路径，以及整个构建中所有应用 Java 插件的项目里实际存在的 Java 源码根。多个项目配置不同的代理路径时，根设置使用按 Gradle 项目路径排序后首个启用自动写入的项目的代理。遇到单引号、多行字符串、重复键等不支持的写法，或代理、源码路径含空白字符，任务会告警并保留原文件。
 
 任务会整体维护 `-Dlombokplus.sourceRoots=`，请勿手改这一项。文件名为 `lombokplus-agent.jar` 的代理参数会自动替换。若旧代理用了自定义文件名，变更 `agentFile` 的路径时会保留旧参数并追加新值。建议代理保留默认文件名。其余 JVM 参数、键和注释会保留。
 
-如果根项目的 Git 索引显示设置文件已受版本控制，或索引格式无法可靠确认，任务会放弃写入并提示可手动设置的参数。未跟踪的设置文件会尝试加入根项目的 `.git/info/exclude`，即使内容已经正确。首次写入后，**仍需在 OpenIDEA 重启一次 Java 语言服务**，让已运行的 jdtls 读取新参数。
+如果根项目的 Git 索引确认设置文件已受版本控制，任务会保留原文件。确认未跟踪时，任务会尝试把设置文件加入 `.git/info/exclude`，即使设置内容已经正确。找不到根项目的 `.git` 时允许写入。若 `.git` 是工作树或子模块的指针文件，或索引缺失、不可读或无法识别，默认跳过写入并给出手动配置参数。确需写入时，可用 `writeOpenIdeaSettings.set(true)` 或 `-Plombokplus.openidea=true` 显式开启。
 
-常用 OpenIDEA 时，全局设置一次更省事。首次配置并重启之后，新工程直接沿用全局设置，连重启都省了。希望保留全局设置时，可为需要的工程开启自动写入，每个新工程重启一次 Java 语言服务即可。
+写入时会在 `.openidea/` 内创建一份含 `*` 的 `.gitignore`，避免 Git 默认纳入目录里的本机文件。已有 `.openidea/.gitignore` 会原样保留，其内容由项目维护。
+
+`-javaagent:` 是 jdtls 的启动参数。首次写入后，**仍需在 OpenIDEA 重启一次 Java 语言服务**，让 jdtls 加载代理和项目的源码根参数。
+
+#### 一次性全局设置与自动写入
+
+自动写入是默认方式，会为每个工程维护自己的代理路径和源码根。也可以配置一次全局代理并重启服务，再关闭项目级自动写入。新工程会从第一次启动起沿用全局参数，无需为每个新工程重启。需要按工程传入源码根时，保持该工程的自动写入开启。
+
+### 自动生成 AGENTS.md（默认开启）
+
+`generateAgentsGuide` 在 Gradle 根项目生成一份 `AGENTS.md`，说明 AI 智能体如何使用 `@Pick` 和 `@Omit`。多模块项目共用根目录中的文件。该文件可随工程一起提交进仓库，指引只有通用说明和插件版本号，不含本机信息。
+
+没有 `AGENTS.md`，或文件只有空白时，任务创建标题和带有 `BEGIN lombokplus`、`END lombokplus` 标记的指引区块。有文件但没有该区块时，任务在末尾追加区块。如果该文件已受跟踪，追加会产生版本控制改动。已有区块时，任务更新起始标记的提示和正文，区块外的字节原样保留。插件每次升级都会更新区块里的版本行。原有区块的行尾和末尾换行状态会保留，内容一样就跳过写入。请把自定义说明写在区块外，完整的起止标记只用于受管区块，避免在其他地方（包括代码块）贴出标记行。发现标记异常、文件非 UTF-8、文件是符号链接、文件被占用或只读时，任务保留文件并告警。
+
+在消费工程运行 `./gradlew generateAgentsGuide` 可手动生成。开启时，插件也会通过 Eclipse 同步模型注册宽松任务 `generateAgentsGuideOnSync`，由支持该模型的 IDE 同步尽力触发，生成失败会给出告警。自动触发尚未在 OpenIDEA 中实测。**IntelliJ IDEA 的 Gradle 同步不会执行这个任务，需要手动运行 `./gradlew generateAgentsGuide`。** `compileJava` 和 `build` 不触发生成。
+
+用 `-Plombokplus.agents=false` 关闭生成，或在消费工程的 `build.gradle.kts` 设置 `generateAgentsGuide.set(false)`。默认指引为中文，用 `-Plombokplus.agents.language=en` 或 `agentsGuideLanguage.set("en")` 切换英文。
+
+```kotlin
+lombokplus {
+    generateAgentsGuide.set(false) // 关闭自动生成
+    agentsGuideLanguage.set("en")  // 启用生成时使用英文
+}
+```
+
+Groovy 脚本可写 `lombokplus { generateAgentsGuide = false }` 和 `lombokplus { agentsGuideLanguage = 'en' }`。Gradle 属性优先于扩展设置。无效的开关值会告警并关闭生成，无效的语言会告警并使用中文。
+
+### 多模块设置
+
+根项目应用 lombokplus 时，从任一子项目触发任务都按根项目的 `writeOpenIdeaSettings`、`generateAgentsGuide` 和 `agentsGuideLanguage` 设置执行。根项目未应用时，按触发任务的项目自身设置执行。`lombokplus.openidea`、`lombokplus.agents` 和 `lombokplus.agents.language` 三个 Gradle 属性仍优先。
 
 ## 手写依赖
 

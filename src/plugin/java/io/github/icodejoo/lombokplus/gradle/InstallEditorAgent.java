@@ -169,10 +169,10 @@ public abstract class InstallEditorAgent extends DefaultTask {
         }
     }
 
-    /** 尝试像替换文件一样独占现有代理，同时避免修改文件。 */
-    private static void checkWindowsSharing(Path target) throws IOException {
+    /** 尝试像替换文件一样独占现有文件，同时避免修改文件。 */
+    static void checkWindowsSharing(Path target) throws IOException {
         try (var ignored = FileChannel.open(target, StandardOpenOption.READ, ExtendedOpenOption.NOSHARE_READ,
-                ExtendedOpenOption.NOSHARE_WRITE, ExtendedOpenOption.NOSHARE_DELETE)) {
+                ExtendedOpenOption.NOSHARE_WRITE, ExtendedOpenOption.NOSHARE_DELETE, LinkOption.NOFOLLOW_LINKS)) {
             // 只检查能否打开，立即归还句柄。
         }
     }

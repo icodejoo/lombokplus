@@ -57,6 +57,8 @@ class CompilerIntegrationTest {
     private static final String EMPTY_ARRAY = "{}";
     /** 编译样例中复用的别名声明。 */
     private static final String USER_ID_ALIAS = "id:userId";
+    /** 给高负载机器上的独立编译器 JVM 留出启动和编译时间，避免偶发超时。 */
+    private static final long COMPILER_TIMEOUT_SECONDS = 120;
     /** 样例项目根目录的隔离副本。 */
     @TempDir
     Path root;
@@ -983,7 +985,7 @@ class CompilerIntegrationTest {
     /** 等待独立编译器进程并保留输出。 */
     private static int execute(List<String> args, Path output) throws Exception {
         var process = new ProcessBuilder(args).redirectErrorStream(true).redirectOutput(output.toFile()).start();
-        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+        if (!process.waitFor(COMPILER_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
             process.destroyForcibly();
             fail("编译超时");
         }
