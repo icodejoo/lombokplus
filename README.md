@@ -174,12 +174,18 @@ Groovy 脚本可写 `lombokplus { generateAgentsGuide = false }` 和 `lombokplus
 
 ## 手写依赖
 
-当前尚未发布，预期坐标为 `io.github.icodejoo:lombokplus:0.1.0-SNAPSHOT`。从本地 Maven 仓库试用时，先按 [发布说明](PUBLISHING.md) 生成制品，并在消费工程的 `repositories` 中加入 `mavenLocal()`。
+当前版本 `0.1.1` 是预发布，尚未发布到 Maven Central。可通过 JitPack 使用，坐标是 `com.github.icodejoo.lombokplus:lombokplus:v0.1.1`（版本写 Git 标签，不要用会漂移的分支名），需要在消费工程的 `repositories` 里加入 JitPack 并限定只放行这一个 group。预期的 Maven Central 坐标是 `io.github.icodejoo:lombokplus:0.1.1`，发布后再改用。
 
 ```kotlin
+repositories {
+    mavenCentral()
+    // JitPack 对含多个制品的项目用 com.github.<用户>.<仓库> 作为 group，只放行这一个 group
+    maven("https://jitpack.io") { content { includeGroup("com.github.icodejoo.lombokplus") } }
+}
+
 dependencies {
     val lombok = "org.projectlombok:lombok:1.18.48"
-    val lombokplus = "io.github.icodejoo:lombokplus:0.1.0-SNAPSHOT"
+    val lombokplus = "com.github.icodejoo.lombokplus:lombokplus:v0.1.1"
 
     compileOnly(lombok)
     compileOnly(lombokplus)

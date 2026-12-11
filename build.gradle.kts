@@ -27,7 +27,7 @@ plugins {
 }
 
 group = "io.github.icodejoo"
-version = "0.1.0-SNAPSHOT"
+version = "0.1.1"
 
 java {
     toolchain { languageVersion = JavaLanguageVersion.of(25) }

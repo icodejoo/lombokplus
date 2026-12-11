@@ -15,7 +15,7 @@ IntelliJ IDEA 的 Java 编辑器通过 PSI 分析代码。`javac` 运行 lombokp
 
 IDEA 安装目录只读使用，测试沙箱位于 `build/idea-sandbox/`。插件面向 `261.*`（IDEA 2026.1 系列），因为轻量 Java PSI 实现需要随平台大版本重新验证。
 
-在 IDEA 中打开 **Settings → Plugins → ⚙ → Install Plugin from Disk…**，选中 `build/distributions/lombokplus-idea-0.1.0.zip`。IDEA 提示重启时完成重启。
+在 IDEA 中打开 **Settings → Plugins → ⚙ → Install Plugin from Disk…**，选中 `build/distributions/lombokplus-idea-0.1.1.zip`。IDEA 提示重启时完成重启。
 
 ## Lombok 与注解处理
 
