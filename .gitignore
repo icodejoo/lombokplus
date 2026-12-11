@@ -1,0 +1,19 @@
+# Gradle 构建输出与缓存
+.gradle/
+build/
+
+# 本地生成的编辑器代理（由 ./gradlew installEditorAgent 生成，含官方 Lombok，不入库）
+/.editor/
+
+# IDE 生成文件
+.classpath
+.project
+.settings/
+.factorypath
+bin/
+.idea/
+*.iml
+.vscode/
+out/
+
+__pycache__/
