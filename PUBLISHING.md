@@ -42,20 +42,24 @@ ZIP 从 groupId 对应的路径开始。制品位于 `io/github/icodejoo/lombokp
 
 正式发布时由维护者注册 Gradle Plugin Portal 账号，完成插件 ID 归属验证并生成 API 密钥。在发布构建中应用 `id("com.gradle.plugin-publish") version "<选定版本>"`，使用现有的 `gradlePlugin` 声明与 `website`、`vcsUrl`，再运行 `./gradlew publishPlugins`。`gradle.publish.key` 和 `gradle.publish.secret` 仅写入用户级 `gradle.properties` 或由发布环境提供，环境变量使用 `GRADLE_PUBLISH_KEY` 和 `GRADLE_PUBLISH_SECRET`。凭据不得进入仓库。
 
-在 Plugin Portal 发布前，可以在消费工程的 `settings.gradle.kts` 开头用 JitPack 直接解析主 JAR。此方式尚未实测。
+在 Plugin Portal 发布前，可以在消费工程的 `settings.gradle.kts` 开头用 JitPack 直接解析主 JAR。**已在全新小工程实测**：Gradle 守护进程用 JDK 21，只写一行 `id("io.github.icodejoo.lombokplus") version "<提交号>"`，即可编译并运行 `@Pick`，`installEditorAgent` 生成的代理内容正确。
 
 ```kotlin
 pluginManagement {
     repositories {
-        maven("https://jitpack.io")
+        // 只放行这一个 group，其他依赖不会从 JitPack 下载
+        maven("https://jitpack.io") { content { includeGroup("com.github.icodejoo.lombokplus") } }
         gradlePluginPortal()
+        mavenCentral()
     }
     resolutionStrategy {
         eachPlugin {
             if (requested.id.id == "io.github.icodejoo.lombokplus") {
-                useModule("com.github.icodejoo:lombokplus:${requested.version}")
+                useModule("com.github.icodejoo.lombokplus:lombokplus:${requested.version}")
             }
         }
     }
 }
 ```
+
+注意 JitPack 的 group 规则：构建只发布一个制品时 group 是 `com.github.<用户>`，发布了多个制品（本项目从 `01724ff` 起同时发布主 JAR 和插件标记）时 group 变成 `com.github.<用户>.<仓库>`。所以 `01724ff` 及以后的提交，主 JAR 的坐标是 `com.github.icodejoo.lombokplus:lombokplus:<提交号>`；更早的提交（例如 `f769650d22`）仍是 `com.github.icodejoo:lombokplus:<提交号>`。`com.github.icodejoo:lombokplus:01724ff` 只是一个指向新 group 的聚合 POM，没有 JAR，不能直接使用。版本应固定为提交号或标签，不要用会漂移的分支名。
