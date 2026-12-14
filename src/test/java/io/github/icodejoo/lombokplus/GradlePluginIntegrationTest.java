@@ -39,6 +39,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -173,6 +174,26 @@ class GradlePluginIntegrationTest {
     private static final String GIT_EXCLUDE = GIT_INFO + "/exclude";
     /** 手工构造的索引文件，不依赖本机 Git 可执行文件。 */
     private static final String GIT_INDEX = GIT_ENTRY + "/index";
+    /** 测试仓库的 HEAD 元数据。 */
+    private static final String GIT_HEAD = GIT_ENTRY + "/HEAD";
+    /** 打包引用文件在临时工程中的位置。 */
+    private static final String GIT_PACKED_REFS = GIT_ENTRY + "/packed-refs";
+    /** 本地分支引用在 Git 元数据内的路径。 */
+    private static final String GIT_HEADS = "refs/heads/";
+    /** 指向本地分支的符号 HEAD 前缀。 */
+    private static final String HEAD_PREFIX = "ref: " + GIT_HEADS;
+    /** 夹具的默认分支名称。 */
+    private static final String DEFAULT_BRANCH = "main";
+    /** 与 HEAD 所指分支不同的分支名称。 */
+    private static final String OTHER_BRANCH = "other";
+    /** 足以表示一个现有引用的 SHA-1 对象名。 */
+    private static final String COMMIT_HASH = "0123456789abcdef0123456789abcdef01234567";
+    /** 新生仓库写入设置时的诊断前缀。 */
+    private static final String UNBORN_NOTICE = "Git 仓库尚无提交，settings.toml 当前未被跟踪";
+    /** 本机排除规则成功更新的提示后缀。 */
+    private static final String GIT_EXCLUDE_ADDED = "，已加入本机排除规则。";
+    /** 仅真实初始化用例需要的 Git 可执行文件。 */
+    private static final String GIT = "git";
     /** 夹具设置文件的根锚定排除规则。 */
     private static final String EXCLUDE_RULE = "/" + SETTINGS_PATH;
     /** 目标已存在但不是 Lombok 代理时的诊断片段。 */
@@ -885,6 +906,158 @@ class GradlePluginIntegrationTest {
         assertEquals(JAVA_HEADER + newArgumentLine(agentFile()) + LF, Files.readString(settingsFile()));
         assertLocalIgnore();
         assertFalse(Files.exists(root.resolve(GIT_EXCLUDE)));
+    }
+
+    /** 未创建索引的空仓库会按默认设置写入，分支名和 HEAD 行尾可变化。 */
+    @ParameterizedTest
+    @ValueSource(strings = {DEFAULT_BRANCH, "master", "feature/x"})
+    void writesSettingsInUnbornRepository(String branch) throws IOException {
+        String head = HEAD_PREFIX + branch + (DEFAULT_BRANCH.equals(branch) ? LF : " \t" + CRLF);
+        projectWithMissingIndex(head);
+        assertWritesSettingsInUnbornRepository();
+    }
+
+    /** 本机排除规则无法更新时，仍提示新生仓库状态并保留已写入的设置。 */
+    @Test
+    void reportsUnbornRepositoryWhenGitExcludeCannotBeUpdated() throws IOException {
+        projectWithMissingIndex(HEAD_PREFIX + DEFAULT_BRANCH + LF);
+        Path info = root.resolve(GIT_INFO);
+        Files.delete(info);
+        Files.createFile(info);
+
+        var result = run(CONFIGURE_IDEA);
+        assertTrue(result.getOutput().contains(UNBORN_NOTICE + "。"), result.getOutput());
+        assertTrue(result.getOutput().contains("无法更新 Git 本地排除规则"), result.getOutput());
+        assertFalse(result.getOutput().contains(GIT_EXCLUDE_ADDED), result.getOutput());
+        assertEquals(JAVA_HEADER + newArgumentLine(agentFile()) + LF, Files.readString(settingsFile()));
+        assertLocalIgnore();
+        assertFalse(Files.exists(root.resolve(GIT_EXCLUDE)));
+    }
+
+    /** 注释、剥离行和非分支引用不应被误认为已有本地分支。 */
+    @Test
+    void ignoresPackedLinesWithoutBranchReferences() throws IOException {
+        projectWithMissingIndex(HEAD_PREFIX + DEFAULT_BRANCH + LF);
+        String ref = " " + GIT_HEADS + DEFAULT_BRANCH;
+        Files.writeString(root.resolve(GIT_PACKED_REFS), "# " + COMMIT_HASH + ref + LF
+                + COMMIT_HASH + " refs/tags/refs/heads/main" + LF + "^" + COMMIT_HASH + LF);
+        assertWritesSettingsInUnbornRepository();
+    }
+
+    /** 有提交的当前分支即使丢失索引，也仍需显式开启才写设置。 */
+    @Test
+    void skipsCommittedBranchWithoutIndexUnlessExplicitlyEnabled() throws IOException {
+        projectWithMissingIndex(HEAD_PREFIX + DEFAULT_BRANCH + LF);
+        Files.writeString(root.resolve(GIT_ENTRY).resolve(GIT_HEADS).resolve(DEFAULT_BRANCH), COMMIT_HASH + LF);
+        assertSkippedWithUnknownGit(NO_INDEX);
+
+        var result = run(CONFIGURE_IDEA, OPEN_IDEA_ENABLED);
+        assertTrue(result.getOutput().contains(NO_INDEX), result.getOutput());
+        assertEquals(JAVA_HEADER + newArgumentLine(agentFile()) + LF, Files.readString(settingsFile()));
+        assertLocalIgnore();
+        assertFalse(Files.exists(root.resolve(GIT_EXCLUDE)));
+    }
+
+    /** 打包引用中的当前分支或其他分支都足以阻止默认写入。 */
+    @ParameterizedTest
+    @ValueSource(strings = {DEFAULT_BRANCH, OTHER_BRANCH})
+    void skipsWhenPackedRefsContainABranch(String branch) throws IOException {
+        projectWithMissingIndex(HEAD_PREFIX + DEFAULT_BRANCH + LF);
+        Files.writeString(root.resolve(GIT_PACKED_REFS), COMMIT_HASH + " " + GIT_HEADS + branch + LF);
+        assertSkippedWithUnknownGit(NO_INDEX);
+    }
+
+    /** 即使 HEAD 所指分支不存在，也必须检查松散目录中的所有其他分支。 */
+    @ParameterizedTest
+    @ValueSource(strings = {OTHER_BRANCH, "feature/other"})
+    void skipsWhenLooseRefsContainAnotherBranch(String branch) throws IOException {
+        projectWithMissingIndex(HEAD_PREFIX + DEFAULT_BRANCH + LF);
+        Path ref = root.resolve(GIT_ENTRY).resolve(GIT_HEADS).resolve(branch);
+        Files.createDirectories(ref.getParent());
+        Files.writeString(ref, COMMIT_HASH + LF);
+        assertSkippedWithUnknownGit(NO_INDEX);
+    }
+
+    /** 游离、缺失、不可解析或引用路径不安全的 HEAD 都无法证明仓库尚无提交。 */
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {COMMIT_HASH, "invalid HEAD", "ref: refs/tags/main", HEAD_PREFIX + "../main",
+            HEAD_PREFIX + "/main", HEAD_PREFIX + "feature\\main", HEAD_PREFIX + "C:/main"})
+    void skipsWhenHeadCannotIdentifyAnUnbornBranch(String head) throws IOException {
+        projectWithMissingIndex(head);
+        assertSkippedWithUnknownGit(NO_INDEX);
+    }
+
+    /** packed-refs 存在但无法按普通文件读取时默认跳过。 */
+    @Test
+    void skipsWhenPackedRefsCannotBeRead() throws IOException {
+        projectWithMissingIndex(HEAD_PREFIX + DEFAULT_BRANCH + LF);
+        Files.createDirectory(root.resolve(GIT_PACKED_REFS));
+        assertSkippedWithUnknownGit(NO_INDEX);
+    }
+
+    /** 松散分支目录指向临时工程外部时，即使链接目标为空也不能确认未跟踪。 */
+    @Test
+    void skipsWhenLooseBranchesAreLinkedOutsideProject() throws IOException {
+        Path outside = Files.createDirectory(root.resolve("outside-refs"));
+        root = Files.createDirectory(root.resolve(NESTED_PROJECT));
+        projectWithMissingIndex(HEAD_PREFIX + DEFAULT_BRANCH + LF);
+        Path heads = root.resolve(GIT_ENTRY).resolve(GIT_HEADS);
+        Files.delete(heads);
+        try {
+            Files.createSymbolicLink(heads, outside);
+        } catch (IOException | UnsupportedOperationException failure) {
+            assumeTrue(false, "当前系统不允许创建分支目录符号链接：" + failure.getMessage());
+        }
+        assertSkippedWithUnknownGit(NO_INDEX);
+    }
+
+    /** 本机 Git 可用时，用实际初始化的空仓库验证默认写入。 */
+    @Test
+    void writesSettingsAfterGitInit() throws IOException, InterruptedException {
+        Process version;
+        try {
+            version = new ProcessBuilder(GIT, "--version").directory(root.toFile()).start();
+        } catch (IOException failure) {
+            assumeTrue(false, "无法执行 git --version：" + failure.getMessage());
+            return;
+        }
+        assumeTrue(version.waitFor() == 0, "git --version 未成功");
+
+        project("", false);
+        var builder = new ProcessBuilder(GIT, "init", "--template=").directory(root.toFile()).redirectErrorStream(true);
+        // 清掉可能重定向仓库的 Git 环境变量，并隔离系统和用户配置。
+        builder.environment().keySet().removeIf(name -> name.startsWith("GIT_"));
+        builder.environment().put("GIT_CONFIG_NOSYSTEM", "1");
+        builder.environment().put("GIT_CONFIG_GLOBAL", root.resolve("empty-git-config").toString());
+        Process init = builder.start();
+        String output = new String(init.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, init.waitFor(), output);
+        assertTrue(Files.isRegularFile(root.resolve(GIT_HEAD)), output);
+        assertWritesSettingsInUnbornRepository();
+    }
+
+    /** 准备没有索引的临时仓库，按用例设置或省略 HEAD。 */
+    private void projectWithMissingIndex(String head) throws IOException {
+        project("", false);
+        Files.createDirectories(root.resolve(GIT_INFO));
+        Files.createDirectories(root.resolve(GIT_ENTRY).resolve(GIT_HEADS));
+        if (head != null) {
+            Files.writeString(root.resolve(GIT_HEAD), head);
+        }
+    }
+
+    /** 核对默认模式写入完整设置和两级排除规则，并输出新生仓库诊断。 */
+    private void assertWritesSettingsInUnbornRepository() throws IOException {
+        assertFalse(Files.exists(root.resolve(GIT_INDEX)));
+        var result = run(CONFIGURE_IDEA);
+        assertEquals(TaskOutcome.SUCCESS, result.task(":" + CONFIGURE_IDEA).getOutcome(), result.getOutput());
+        assertEquals(1, result.getOutput().lines().filter(line -> line.contains(UNBORN_NOTICE + GIT_EXCLUDE_ADDED)).count(),
+                result.getOutput());
+        assertEquals(JAVA_HEADER + newArgumentLine(agentFile()) + LF, Files.readString(settingsFile()));
+        assertLocalIgnore();
+        assertTrue(Files.readAllLines(root.resolve(GIT_EXCLUDE)).contains(EXCLUDE_RULE));
+        assertFalse(Files.exists(root.resolve(GIT_INDEX)));
     }
 
     /** 即使设置已是所需内容，未跟踪时也会补排除规则，且不改设置时间戳。 */

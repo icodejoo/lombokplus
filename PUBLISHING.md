@@ -8,7 +8,7 @@ summary: 记录独立仓库发布前提、本地干跑、Central Portal 上传�
 
 ## TL;DR
 
-当前版本是 `0.1.1`（预发布），通过 GitHub Releases 和 JitPack 提供，尚未发布到 Maven Central。发布到 Maven Central 前，确认坐标归属，填写 POM 并准备签名，最后由维护者在 Central Portal 提交正式版本。
+当前版本是 `0.1.2`（预发布），通过 GitHub Releases 和 JitPack 提供，尚未发布到 Maven Central。发布到 Maven Central 前，确认坐标归属，填写 POM 并准备签名，最后由维护者在 Central Portal 提交正式版本。
 
 ## 发布前由维护者完成
 

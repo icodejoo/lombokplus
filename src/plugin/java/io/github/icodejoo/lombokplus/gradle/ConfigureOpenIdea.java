@@ -2,6 +2,9 @@ package io.github.icodejoo.lombokplus.gradle;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -37,6 +40,26 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
     private static final String GIT_EXCLUDE = "info/exclude";
     /** Git 索引记录当前受版本控制的路径。 */
     private static final String GIT_INDEX = "index";
+    /** HEAD 指出当前检出的分支或提交。 */
+    private static final String GIT_HEAD = "HEAD";
+    /** 松散引用所在的 Git 元数据目录。 */
+    private static final String GIT_REFS = "refs";
+    /** 松散引用目录中保存本地分支的子目录。 */
+    private static final String GIT_HEADS = "heads";
+    /** Git 引用固定使用正斜杠分隔各段。 */
+    private static final String REF_SEPARATOR = "/";
+    /** 引用名开头和末尾需要检查的点号。 */
+    private static final String REF_DOT = ".";
+    /** 本地分支引用的完整前缀。 */
+    private static final String BRANCH_REF_PREFIX = GIT_REFS + REF_SEPARATOR + GIT_HEADS + REF_SEPARATOR;
+    /** 指向本地分支的符号 HEAD 前缀。 */
+    private static final String SYMBOLIC_HEAD_PREFIX = "ref: " + BRANCH_REF_PREFIX;
+    /** Git 将已打包的引用集中保存在这个文件中。 */
+    private static final String GIT_PACKED_REFS = "packed-refs";
+    /** Git 引用中不允许出现的控制字符、空格和路径特殊字符。 */
+    private static final Pattern INVALID_REF_CHARACTER = Pattern.compile("[\\p{Cntrl} ~^:?*\\[\\\\]");
+    /** 打包引用条目包含 SHA-1 或 SHA-256 对象名，以及一个完整引用名。 */
+    private static final Pattern PACKED_REF_ENTRY = Pattern.compile("[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?[ \\t]+(\\S+)");
     /** 新文本文件使用 0644，避免暂存文件的默认权限随原子替换保留下来。 */
     private static final String NEW_FILE_PERMISSIONS = "rw-r--r--";
     /** Git 排除文件中的规则按行书写。 */
@@ -48,6 +71,13 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
     /** 用户可以显式开启设置写入的两种方式。 */
     private static final String OPT_IN = "可用 -P" + LombokPlusPlugin.OPEN_IDEA_PROPERTY
             + "=true 开启，或将 lombokplus 扩展的 writeOpenIdeaSettings 设为 true";
+
+    /**
+     * 保存已确认设置未跟踪的仓库及其判定结果。
+     * @param directory 可维护本机排除规则的 Git 目录
+     * @param unborn 索引缺失时是否已确认仓库尚无提交
+     */
+    private record UntrackedRepository(Path directory, boolean unborn) {}
 
     /** 表示有效开关以及是否由用户显式开启。 */
     enum WriteMode {
@@ -116,7 +146,8 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
             return;
         }
 
-        Path git;
+        UntrackedRepository repository;
+        boolean written = false;
         try {
             // 宽松安装失败后，已有的无关文件仍不可成为语言服务的 javaagent。
             InstallEditorAgent.checkAgentSuffix(agent);
@@ -125,7 +156,7 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
             Path directory = checkedDirectory(realProject, realProject.resolve(SETTINGS_PATH).getParent());
             Path target = directory.resolve(settings.getFileName());
             // 设置位于根项目，Git 查找也到这里为止。目录链接到项目内时同时检查实际目标。
-            git = untrackedRepository(realProject, target, mode);
+            repository = untrackedRepository(realProject, target, mode);
             String original = readExisting(target);
             String updated = OpenIdeaSettings.edit(original, agentArgument, rootsArgument);
             if (!updated.equals(original)) {
@@ -135,7 +166,8 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
                     throw new IOException("OpenIDEA 设置目录指向 Gradle 根目录，无法安全创建本机忽略规则");
                 }
                 createLocalIgnore(directory);
-                if (replace(directory.resolve(settings.getFileName()), original, updated)) {
+                written = replace(directory.resolve(settings.getFileName()), original, updated);
+                if (written) {
                     getLogger().lifecycle("已写入 {}，更新 {} 中的代理和源码根参数。"
                             + "jdtls 已在运行时不会读取新参数，需要在 OpenIDEA 重启一次 Java 语言服务。",
                             settings, OpenIdeaSettings.ARGUMENT_KEY);
@@ -145,13 +177,19 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
             warnManual(settings, failure.getMessage(), defaultArgs);
             return;
         }
-        if (git == null) {
+        if (repository == null) {
             return;
         }
+        boolean excluded = false;
         try {
-            excludeFromGit(project, git);
+            excludeFromGit(project, repository.directory());
+            excluded = true;
         } catch (IOException failure) {
             getLogger().warn("无法更新 Git 本地排除规则（{}），请手动排除 {}。", failure.getMessage(), settings);
+        }
+        if (repository.unborn() && written) {
+            getLogger().lifecycle("Git 仓库尚无提交，settings.toml 当前未被跟踪{}。",
+                    excluded ? "，已加入本机排除规则" : "");
         }
     }
 
@@ -167,31 +205,123 @@ public abstract class ConfigureOpenIdea extends DefaultTask {
     }
 
     /** 仅使用根项目的 Git 元数据，确认未跟踪后返回可维护排除规则的目录。 */
-    private Path untrackedRepository(Path project, Path target, WriteMode mode) throws IOException {
-        Path git = project.resolve(GIT_ENTRY);
-        if (Files.notExists(git, LinkOption.NOFOLLOW_LINKS)) {
+    private UntrackedRepository untrackedRepository(Path project, Path target, WriteMode mode) throws IOException {
+        Path entry = project.resolve(GIT_ENTRY);
+        if (Files.notExists(entry, LinkOption.NOFOLLOW_LINKS)) {
             getLogger().lifecycle("未找到 Git 仓库，跳过本地排除规则。");
             return null;
         }
-        if (!Files.isDirectory(git, LinkOption.NOFOLLOW_LINKS)) {
-            return unconfirmedRepository(mode, git + " 不是可读的目录（例如工作树或子模块）");
+        if (!Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
+            return unconfirmedRepository(mode, entry + " 不是可读的目录（例如工作树或子模块）");
         }
-        git = checkedDirectory(project, git);
+        Path git = checkedDirectory(project, entry);
+        Path index = git.resolve(GIT_INDEX);
         String actual = project.relativize(target).toString().replace(File.separatorChar, '/');
         try {
-            if (GitIndex.tracks(git.resolve(GIT_INDEX), SETTINGS_PATH, actual)) {
+            if (GitIndex.tracks(index, SETTINGS_PATH, actual)) {
                 throw new IllegalArgumentException("该文件已受 Git 版本控制，写入本机路径会污染仓库");
             }
         } catch (NoSuchFileException missing) {
+            // 确认实际元数据仍在 .git 内，并复核检查分支期间没有生成索引。
+            if (git.equals(entry) && isUnbornRepository(git) && Files.notExists(index, LinkOption.NOFOLLOW_LINKS)) {
+                return new UntrackedRepository(git, true);
+            }
             return unconfirmedRepository(mode, "未找到 Git 索引");
         } catch (IOException failure) {
             return unconfirmedRepository(mode, failure.getMessage());
         }
-        return git;
+        return new UntrackedRepository(git, false);
+    }
+
+    /** 只在符号 HEAD 有效且没有任何本地分支引用时确认仓库尚无提交。 */
+    private static boolean isUnbornRepository(Path git) {
+        try {
+            String head = readGitMetadata(git.resolve(GIT_HEAD)).stripTrailing();
+            if (!head.startsWith(SYMBOLIC_HEAD_PREFIX)
+                    || !isValidBranchName(head.substring(SYMBOLIC_HEAD_PREFIX.length()))) {
+                return false;
+            }
+            // 整棵松散分支目录和全部打包引用均无分支，才足以证明 HEAD 指向的分支也不存在。
+            // 不需要将 HEAD 提供的分支名拼到文件系统路径中。
+            return hasNoLooseBranches(git) && hasNoPackedBranches(git.resolve(GIT_PACKED_REFS));
+        } catch (IOException | DirectoryIteratorException | SecurityException failure) {
+            return false;
+        }
+    }
+
+    /** 校验分支名原文，允许多级分支，拒绝路径跳转及其他不合法的 Git 引用形式。 */
+    private static boolean isValidBranchName(String branch) {
+        if (branch.contains("..") || branch.contains("@{") || branch.endsWith(REF_DOT)
+                || INVALID_REF_CHARACTER.matcher(branch).find()) {
+            return false;
+        }
+        for (String component : branch.split(REF_SEPARATOR, -1)) {
+            if (component.isEmpty() || component.startsWith(REF_DOT) || component.endsWith(".lock")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 逐级确认松散引用目录的位置，再检查所有本地分支。 */
+    private static boolean hasNoLooseBranches(Path git) throws IOException {
+        Path refs = git.resolve(GIT_REFS);
+        if (Files.notExists(refs, LinkOption.NOFOLLOW_LINKS)) {
+            return true;
+        }
+        if (!isRealDirectory(refs)) {
+            return false;
+        }
+        Path heads = refs.resolve(GIT_HEADS);
+        return Files.notExists(heads, LinkOption.NOFOLLOW_LINKS) || containsOnlyDirectories(heads);
+    }
+
+    /** 递归扫描分支目录，遇到文件、链接或异常条目时停止确认。 */
+    private static boolean containsOnlyDirectories(Path directory) throws IOException {
+        if (!isRealDirectory(directory)) {
+            return false;
+        }
+        try (var entries = Files.newDirectoryStream(directory)) {
+            for (Path entry : entries) {
+                if (!containsOnlyDirectories(entry)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** 拒绝符号链接和 Windows 目录联接，避免枚举引用目录之外的条目。 */
+    private static boolean isRealDirectory(Path directory) throws IOException {
+        return Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) && directory.toRealPath().equals(directory);
+    }
+
+    /** 忽略注释和剥离行，只接受没有本地分支引用的有效打包引用。 */
+    private static boolean hasNoPackedBranches(Path packedRefs) throws IOException {
+        if (Files.notExists(packedRefs, LinkOption.NOFOLLOW_LINKS)) {
+            return true;
+        }
+        return readGitMetadata(packedRefs).lines().allMatch(line -> {
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("^")) {
+                return true;
+            }
+            var entry = PACKED_REF_ENTRY.matcher(line);
+            return entry.matches() && !entry.group(1).startsWith(BRANCH_REF_PREFIX);
+        });
+    }
+
+    /** 只读打开普通元数据文件，链接或无法解码的内容不能用于确认仓库状态。 */
+    private static String readGitMetadata(Path file) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Git 元数据不是普通文件：" + file);
+        }
+        try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(input.readAllBytes())).toString();
+        }
     }
 
     /** Git 状态不明时，仅按显式开启的请求继续，且不碰仓库元数据。 */
-    private Path unconfirmedRepository(WriteMode mode, String reason) throws IOException {
+    private UntrackedRepository unconfirmedRepository(WriteMode mode, String reason) throws IOException {
         String warning = reason + "，无法确认 settings.toml 是否已被版本控制。该文件可能已受 Git 版本控制，写入会带入本机路径";
         if (mode == WriteMode.DEFAULT) {
             throw new IOException(warning + "。如要强制写入，" + OPT_IN);

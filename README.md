@@ -139,7 +139,9 @@ Groovy 脚本可写 `lombokplus { writeOpenIdeaSettings = false }`。团队成�
 
 任务会整体维护 `-Dlombokplus.sourceRoots=`，请勿手改这一项。文件名为 `lombokplus-agent.jar` 的代理参数会自动替换。若旧代理用了自定义文件名，变更 `agentFile` 的路径时会保留旧参数并追加新值。建议代理保留默认文件名。其余 JVM 参数、键和注释会保留。
 
-如果根项目的 Git 索引确认设置文件已受版本控制，任务会保留原文件。确认未跟踪时，任务会尝试把设置文件加入 `.git/info/exclude`，即使设置内容已经正确。找不到根项目的 `.git` 时允许写入。若 `.git` 是工作树或子模块的指针文件，或索引缺失、不可读或无法识别，默认跳过写入并给出手动配置参数。确需写入时，可用 `writeOpenIdeaSettings.set(true)` 或 `-Plombokplus.openidea=true` 显式开启。
+如果根项目的 Git 索引确认设置文件已受版本控制，任务会保留原文件。刚 `git init`、尚无提交的仓库即使还没有索引，也属于可确认未跟踪的状态，默认会正常写入。确认未跟踪时，任务会尝试把设置文件加入 `.git/info/exclude`，即使设置内容已经正确。找不到根项目的 `.git` 时允许写入。
+
+若 `.git` 是工作树或子模块的指针文件，索引缺失且无法确认仓库尚无提交（例如仓库已有提交），或索引不可读、无法识别，默认跳过写入并给出手动配置参数。确需写入时，可用 `writeOpenIdeaSettings.set(true)` 或 `-Plombokplus.openidea=true` 显式开启。
 
 写入时会在 `.openidea/` 内创建一份含 `*` 的 `.gitignore`，避免 Git 默认纳入目录里的本机文件。已有 `.openidea/.gitignore` 会原样保留，其内容由项目维护。
 
@@ -174,7 +176,7 @@ Groovy 脚本可写 `lombokplus { generateAgentsGuide = false }` 和 `lombokplus
 
 ## 手写依赖
 
-当前版本 `0.1.1` 是预发布，尚未发布到 Maven Central。可通过 JitPack 使用，坐标是 `com.github.icodejoo.lombokplus:lombokplus:v0.1.1`（版本写 Git 标签，不要用会漂移的分支名），需要在消费工程的 `repositories` 里加入 JitPack 并限定只放行这一个 group。预期的 Maven Central 坐标是 `io.github.icodejoo:lombokplus:0.1.1`，发布后再改用。
+当前版本 `0.1.2` 是预发布，尚未发布到 Maven Central。可通过 JitPack 使用，坐标是 `com.github.icodejoo.lombokplus:lombokplus:v0.1.2`（版本写 Git 标签，不要用会漂移的分支名），需要在消费工程的 `repositories` 里加入 JitPack 并限定只放行这一个 group。预期的 Maven Central 坐标是 `io.github.icodejoo:lombokplus:0.1.2`，发布后再改用。
 
 ```kotlin
 repositories {
@@ -185,7 +187,7 @@ repositories {
 
 dependencies {
     val lombok = "org.projectlombok:lombok:1.18.48"
-    val lombokplus = "com.github.icodejoo.lombokplus:lombokplus:v0.1.1"
+    val lombokplus = "com.github.icodejoo.lombokplus:lombokplus:v0.1.2"
 
     compileOnly(lombok)
     compileOnly(lombokplus)

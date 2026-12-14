@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "io.github.icodejoo.lombokplus"
-version = "0.1.1"
+version = "0.1.2"
 
 /** IntelliJ IDEA 捆绑的 Java 插件标识。 */
 val javaPluginId = "com.intellij.java"
